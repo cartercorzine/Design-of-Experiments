@@ -1,0 +1,308 @@
+---
+title: "Paper Airplane Factorial Design"
+author: "Carter Corzine"
+date: "2025-03-17"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Introduction
+
+It is well known that aerodynamic principles and weight distribution affect flight performance. Research papers such as Applied Aerodynamics and Flight Mechanics teach us that forces such as lift, drag, and thrust all impact multiple aspects of a flight and it is important to understand the significance of weight distribution on these forces. Areas such as fuel consumption, flight distance, and stability can all be impacted by the role of center of gravity and weight distribution.
+
+The impact in the change of center of gravity is made clear to us in a study called, Modeling and attitude control of aircraft with center of gravity variations, by Zhang J, Yang L and Shen G. Where they tested shifting the center of mass on aircraft simulations. It has also been made clear to us in the study, Computational Aeromechanics of Paper Airplanes, by Gurnani S and Damodaran M. that the same principles such as lift, drag, thrust, equations of motion, and mass distribution that can be applied to commercial aircrafts can also be applied to paper airplanes. Using this understanding, we can design our own experiment that tests mass distribution and changes in center of gravity using paper airplanes.
+
+The goal of this experiment is to analyze how adding paper clips in different locations (nose, middle, rear) affects flight distance. We will be conducting a $2^{3}$ factorial design experiment testing the three factors: paper clip on the nose (Yes/No), paper clip on the middle (Yes/No), and paper clip on the rear (Yes/No). We will perform a sample size calculation based on a pilot study to see how many replicates per condition should be used. Then we will perform the experiment and perform the appropriate statistical tests to validate our hypothesis.
+
+This experiment will help deepen our understanding of how mass distribution changes affect real world aircrafts and its implication for engineering and aerodynamic design.
+
+# Methods
+
+Our $2^{3}$ factorial design experiment consists of three factors, each with two levels. We begin our experiment by conducting a pilot study with three replications and using this data to run sample size calculations to see how many replications we will need to run in order to generate enough statistical power. First, it is necessary to load in the required library and create a csv to randomize the order of the throws. I will then open the csv in excel and manually enter the distance recorded for each throw.
+
+```{r}
+library(ggplot2)
+library(dplyr)
+library(readr)
+library(knitr)
+library(broom)
+```
+
+```{r}
+# Define the factor levels (0 = No, 1 = Yes)
+conditions <- expand.grid(
+  Nose_Clip = c(0, 1),
+  Middle_Clip = c(0, 1),
+  Rear_Clip = c(0, 1)
+)
+
+# make sure the 0's and 1's are catagorical not numeric
+conditions <- conditions %>%
+  mutate(across(everything(), as.factor))
+
+# Set number of replicates
+replicates <- 3  
+
+# Expand conditions list for replicates, chat gpt assisted with writing to the csv
+experiment_plan <- do.call("rbind", replicate(replicates, conditions, simplify = FALSE))
+
+# Randomize order
+set.seed(445)  
+experiment_plan <- experiment_plan %>% sample_n(nrow(experiment_plan))
+
+# Add throw order
+experiment_plan$Throw_Order <- 1:nrow(experiment_plan)
+
+# Save to CSV
+write.csv(experiment_plan, "pilot_study_plan.csv", row.names = FALSE)
+
+# display first 6 rows of random order
+kable(head(experiment_plan), caption = "Random order for pilot study")
+```
+
+Now that the throw order for the pilot study has been set I can preform the pilot study and import the results.
+
+```{r}
+pilot_results <- read.csv("pilot_study_results.csv")
+
+# Compute mean and standard deviation for each condition
+summary_results <- pilot_results %>%
+  group_by(Nose_Clip, Middle_Clip, Rear_Clip) %>%
+  summarise(
+    Mean_Distance = mean(Flight_Distance_m),
+    SD_Distance = sd(Flight_Distance_m),
+    SE_Distance = SD_Distance / sqrt(n()),
+    .groups = "drop"
+  )
+
+# kable table of summary statistics for pilot study
+kable(summary_results, caption = "Pilot study summary statistics") 
+```
+
+Now that I have the resulting summary statistics from the pilot study, I can run the sample size calculation to see how many replications I will need to perform for the actual experiment. At this stage of the project I ran into some issues that took some investigation to solve. When I would initially ran the sample size calculation I would receive concerning results. I put the beta_se vector is as the actual se values that I calculated from the pilot study and my sample size graph was presenting 8 strait lines at power level 1 all the way across the graph. I was unsure why this was happening so I made a boxplot for the pilot study to help understand the data better.
+
+```{r}
+pilot_results$Condition <- paste("Nose:", pilot_results$Nose_Clip, 
+                              "- Middle:", pilot_results$Middle_Clip, 
+                              "- Rear:", pilot_results$Rear_Clip)
+
+pilot_boxplot <- ggplot(pilot_results, aes(x = Condition, y = Flight_Distance_m, fill = Condition)) +
+  geom_boxplot() +
+  labs(title = "Pilot Study: Box Plot of Flight Distance by Condition",
+       x = "Experimental Condition",
+       y = "Flight Distance (m)") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  guides(fill = "none")
+pilot_boxplot
+```
+
+Upon looking at the box plot from the pilot study it was apparent that there was already massive differences in the means, and the standard errors and standard deviations were small. So because of this the sample size calculation was basically saying that the three replications from the pilot study would be enough to generate statistically significant results. This was potentially problematic so to combat this I input artificially high standard error values.
+
+```{r, cache=TRUE}
+power_factorial_23 <- function(beta_mean, beta_se, replicates, 
+                               iter=1000, alpha=0.05){
+  
+  # Make sure inputs are proper
+  if(length(beta_mean) != 8){
+    stop("beta_mean must be a vector with 8 values")
+  } 
+  if(length(beta_se) != 8) {
+    stop("beta_se must be a vector with 8 values")
+  } 
+  
+  # Generate data frame with NA outcome values
+  sim_data <- data.frame(
+    outcome = rep(NA, (8*replicates)),
+    x1 = rep(c(0,0,0,0,1,1,1,1), replicates),
+    x2 = rep(c(0,0,1,1,0,0,1,1), replicates),
+    x3 = rep(c(0,1,0,1,0,1,0,1), replicates)
+  )
+  
+  pvals <- NA
+  
+  for(j in 1:iter){
+    for(i in 1:dim(sim_data)[1]){
+      
+      # Generate random values of beta based on mean and se
+      beta <- rnorm(n=8, mean=beta_mean, sd=beta_se)
+      
+      # Generate simulated outcome variable values
+      sim_data$outcome[i] <- beta[1] +
+        beta[2]*sim_data$x1[i] + 
+        beta[3]*sim_data$x2[i] +
+        beta[4]*sim_data$x3[i] +
+        beta[5]*sim_data$x1[i]*sim_data$x2[i] +
+        beta[6]*sim_data$x1[i]*sim_data$x3[i] +
+        beta[7]*sim_data$x2[i]*sim_data$x3[i] +
+        beta[8]*sim_data$x1[i]*sim_data$x2[i]*sim_data$x3[i]
+    }
+    
+    # Run linear model for 2^3 data with all interaction terms
+    model1 <- lm(outcome ~ x1+x2+x3+x1*x2+x1*x3+x2*x3+x1*x2*x3, data=sim_data)
+    
+    # Extract p-value and store it
+    f <- summary(model1)$fstatistic
+    pvals[j] <- pf(f[1], f[2], f[3], lower.tail=FALSE)
+  }
+  
+  # Calculate estimate of power
+  power <- sum(pvals<0.05)/iter
+  return(power)
+}
+
+
+beta_mean <- c(4.530, 1.743, 6.883, 1.750, 5.413, 4.423, 4.916, 6.033)
+beta_se_values <- c(3, 4, 5)
+replicates_values <- seq(2, 10, 2)
+results <- data.frame()
+
+for (beta_se in beta_se_values) {
+  for (reps in replicates_values) {
+    power <- power_factorial_23(beta_mean, rep(beta_se, 8), reps)
+    results <- rbind(results, data.frame(replicates = reps, power = power, beta_se = as.factor(beta_se)))
+  }
+}
+
+ggplot(results, aes(x = replicates, y = power, color = beta_se)) +
+  geom_line() + geom_point() +
+  labs(title = "Power Analysis for 2^3 Factorial Design",
+       x = "Number of Replicates",
+       y = "Power",
+       color = "Beta SE") +
+  theme_minimal()
+```
+
+From the sample size calculation it is shown that I would only need 4 replications in order to achieve greater than .8 power. This would have been good enough to continue the experiment however I noticed that at 6 replications we are a very high power level. I made the decision to preform 6 replication even though it was shown to be unnecessary because doing 6 is not that much more work than doing 4 and it provided a significant increase in the calculated power level.
+
+The pilot study overall went very well and there were some things that I had learned from that paper airplane lab that helped me to improve the experiment. For example, I noticed that the tip of the airplane became severely damaged as the throws continued. To combat this I chose a paper airplane design that had a flat tip to preserve the airplane throughout the duration of the experiment and this proved to be very beneficial as my airplane was still in tact after 72+ throws.
+
+![](airplane.jpg)
+
+While most of the experiment went well, there were some significant complications that happened during the experiment. The first major and most notable complication was the location of my experiment. The day I ran the pilot study and the experiment it was raining so I had to perform it inside. This sounds like a beneficial because it allows for controlling the wind variable and I had enough space so that the distance would not be an issue however there is a rectangular archway in the middle of the house. If I did not through the paper airplane straight sometimes the paper airplane would hit the wall and I had to redo the throw. This is problematic for the randomization because having a repeat throw could change the throw results.
+
+![](arch.jpg)
+
+Now that the pilot study is done it is appropriate to continue to the experiment. After conducting the experiment I will us a linear regression with the `lm()` to do my analysis. This is better than the `aov()` function in this case because we have interaction terms and the anova test may yield incorrect p-values. It will also be easy to check assumptions after the analysis with qq-plots and a shapiro-wilk normality test. A permutation test is more robust however, if our assumptions are met then there is no need to preform this test. If normality & homoscedasticity hold, `lm()` is sufficient.
+
+# Results
+
+To begin, I will establish the randomization with 6 replications and export the order to a csv. I will then open the csv in excel and record the distances for the throws manually.
+
+```{r}
+# Define factor levels (0 = No, 1 = Yes)
+conditions <- expand.grid(
+  Nose_Clip = c(0, 1),
+  Middle_Clip = c(0, 1),
+  Rear_Clip = c(0, 1)
+)
+
+# Set number of replicates (6 based on sample size calculation)
+replicates <- 6  
+
+# Expand conditions list to include all replicates
+experiment_plan <- do.call("rbind", replicate(replicates, conditions, simplify = FALSE))
+
+# Randomize order
+set.seed(445)  # Ensures reproducibility
+experiment_plan <- experiment_plan %>% sample_n(nrow(experiment_plan))
+
+# Add throw order
+experiment_plan$Throw_Order <- 1:nrow(experiment_plan)
+
+# Save to CSV for tracking during experiment
+write.csv(experiment_plan, "experiment_throw_order.csv", row.names = FALSE)
+
+# Display the head of the randomized plan
+kable(head(experiment_plan), caption = "Randomized order for experiment") 
+
+```
+
+Now that the experiment results have been recorded I will import the results and calculate the summary statistics.
+
+```{r}
+# load in the results csv
+experiment_results <- read_csv("experiment_throw_results.csv")
+
+# Convert categorical variables to factors
+experiment_results <- experiment_results %>%
+  mutate(
+    Nose_Clip = as.factor(Nose_Clip),
+    Middle_Clip = as.factor(Middle_Clip),
+    Rear_Clip = as.factor(Rear_Clip)
+  )
+
+summary_stats <- experiment_results %>%
+  group_by(Nose_Clip, Middle_Clip, Rear_Clip) %>%
+  summarise(
+    Mean_Distance = mean(Flight_Distance_m, na.rm = TRUE),
+    SD_Distance = sd(Flight_Distance_m, na.rm = TRUE),
+    SE_Distance = SD_Distance / sqrt(n()),
+    .groups = "drop"
+  )
+
+kable(summary_stats, caption = "Summary Statistics: Mean, SD, and SE for Flight Distance") 
+```
+
+I will now display the results in a box plot to visualize the collected data.
+
+```{r}
+experiment_results <- experiment_results %>%
+  mutate(Condition = paste("N:", Nose_Clip, " M:", Middle_Clip, " R:", Rear_Clip))
+
+# Create the box plot
+ggplot(experiment_results, aes(x = Condition, y = Flight_Distance_m, fill = Condition)) +
+  geom_boxplot() +
+  labs(title = "Box Plot of Flight Distance by Experimental Condition",
+       x = "Experimental Condition",
+       y = "Flight Distance (m)") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  guides(fill = "none")  
+```
+
+I will now run the statistical analysis using the `lm()` function to see which terms are significant at $\alpha$ = 0.05.
+
+```{r}
+# run lm() on the data
+lm_model <- lm(Flight_Distance_m ~ Nose_Clip * Middle_Clip * Rear_Clip, data = experiment_results)
+
+# clean the results for the table
+lm_results <- tidy(lm_model)
+
+# Format and display the table using kable
+kable(lm_results, caption = "Linear Model (lm) Results: Effect of Paper Clip Placement on Flight Distance") 
+```
+Based on the results from the model the rear paper clip has a strong negative effect on flight distance and nose and middle paper clips have no significant individual effects. Additionally, the only significant interaction is Nose_Clip:Rear_Clip while the other interactions are not statistically significant. This was surprising to me because based on the the box plot I would have thought that the Middle_Clip:Rear_Clip would have been statistically significant because of how different the mean is from the plane with no paper clips. This could mean that some of the assumptions were violated so I will now check the model assumptions.
+```{r}
+shapiro_result <- shapiro.test(resid(lm_model))
+
+shapiro_table <- data.frame(
+  Test = "Shapiro-Wilk Normality Test",
+  W_Statistic = round(shapiro_result$statistic, 4),
+  P_Value = round(shapiro_result$p.value, 5)
+)
+kable(shapiro_table, caption = "Shapiro-Wilk Normality Test Results") 
+```
+The null hypothesis for the shapiro-wilk test is that residuals are normally distributed. At p-value 0.01644 we reject the null hypothesis and can not conclude that the residuals are not normally distributed. This is a violation of the assumptions however because the sample size is large and the p-values were very small this violation may not strongly affect the results. 
+
+# Discussion
+
+The results of this study indicate that the placement of paper clips on a paper airplane significantly affects flight distance. Specifically, the rear paper clip significantly reduced flight distance, suggesting that weight at the back negatively impacts aerodynamics.
+
+The observed results align with principles of basic aerodynamics and center of gravity in flight mechanics. Placing a weight at the rear of the paper airplane shifted the center of mass backward, causing the plane to pitch upward and stall mid-flight. This was apparent when I was throwing the plane because I noticed that sometimes when I threw the plane it would end up spinning around and going backwards. However, adding a nose clip helped counterbalance this effect, making the flight path more stable. In contrast, the middle paper clip had no significant effect, likely because it did not disrupt the center of gravity and effect stability.
+
+While I think that the experiment went very well, there were some things that could be improved on. First, was the environment and the archway that is in the middle of my living room. This could have been avoided if I had checked the weather forecast and picked a day where I could do it outside when it was not raining. Second, was the human variability in throwing. While I did my best to throw as consistently as possible I am sure that I had variation in my throwing technique. Finally, there was the issue of normality. I believe that this is less of an issue because of CLT with the sample size that I had but it may have been safe to preform a permutation test. 
+
+Overall, this study demonstrates that weight placement plays a crucial role in paper airplane flight distance, particularly when placed at the rear of the plane. These findings have broader implications in aerodynamics and aviation, emphasizing the importance of center of gravity and weight distribution. And in summary having better weight distribution on an aircraft can lead to all kinds of other benefits such as reduced fuel consumption and flight efficiency. 
+
+# References
+
+OSWALD WB. Applied aerodynamics and flight mechanics. Journal of the Aeronautical Sciences. 1956 May;23(5):469-84.
+
+Zhang J, Yang L, Shen G. Modeling and attitude control of aircraft with center of gravity variations. In2009 IEEE Aerospace conference 2009 Mar 7 (pp. 1-11). IEEE.
+
+Gurnani S, Damodaran M. Computational aeromechanics of paper airplanes. Journal of Aircraft. 2019 Sep;56(5):2070-9.
